@@ -194,3 +194,30 @@ def run(params, check_mode, io):
         "record": public_state(desired, zone, name, after_present),
         "diff": diff,
     }
+
+
+#: Options a record type needs on top of the common ones (AnsibleModule required_if).
+REQUIRED_IF = [
+    ("type", "MX", ["preference"]),
+    ("type", "SRV", ["priority", "weight", "port"]),
+]
+
+
+def argument_spec():
+    """Return the options that describe one object, without the connection options.
+
+    The single module takes them at the top level, the batch module once per
+    list element - one source, so defaults and validation cannot drift.
+    """
+    return {
+        "zone": {"type": "str", "required": True},
+        "name": {"type": "str", "required": True},
+        "type": {"type": "str", "required": True, "choices": TYPE_CHOICES},
+        "value": {"type": "str", "required": True},
+        "preference": {"type": "int"},
+        "priority": {"type": "int"},
+        "weight": {"type": "int"},
+        "port": {"type": "int"},
+        "ttl": {"type": "int", "default": 900},
+        "state": {"type": "str", "default": "present", "choices": ["present", "absent"]},
+    }

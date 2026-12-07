@@ -1,6 +1,6 @@
 # Copyright: (c) 2026, Jonas Mauer
 # GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
-"""DNS management RPC connection and zone operations for samba_dns_zone.
+"""DNS management RPC connection, zone operations and the I/O class of the zone modules.
 
 Zone create/delete and zone properties go through the C(dnsserver) RPC
 (C(DnssrvOperation2)) - unlike DNS records, which use the local LDB. The RPC is
@@ -13,7 +13,7 @@ from __future__ import annotations
 import importlib
 from typing import Any
 
-from ansible_collections.jomrr.samba.plugins.module_utils import samba_conn, samba_ldb
+from ansible_collections.jomrr.samba.plugins.module_utils import samba_conn, samba_dns_io, samba_ldb
 from ansible_collections.jomrr.samba.plugins.module_utils import samba_dns_zone_logic as logic
 
 
@@ -114,3 +114,42 @@ def delete_zone(conn, server, name):
             return False
         raise
     return True
+
+
+class SambaDnsZoneIO:
+    """Zone I/O: state via local LDB; create, delete and options via the dnsserver RPC.
+
+    The RPC connection (caller credentials) is opened lazily, only when a write
+    is actually performed - check-mode and idempotent runs touch the LDB only.
+    All samba access goes through the shared lazy-import helpers.
+    """
+
+    def __init__(self, module, samdb):
+        self.module = module
+        self.samdb = samdb
+        self._conn = None
+        self._server = None
+
+    def _rpc(self):
+        if self._conn is None:
+            self._conn, self._server = connect_dnsserver(self.module)
+        return self._conn
+
+    def read_options(self, name: str) -> dict[str, int] | None:
+        """Return the zone's stored aging properties, or None if it does not exist."""
+        entries = samba_dns_io.list_zone_entries(self.samdb, name)
+        return entries[0][2] if entries else None
+
+    def create(self, name, replication):
+        """Create the zone; return False if it already existed (race)."""
+        return create_zone(self._rpc(), self._server, name, replication)
+
+    def delete(self, name):
+        """Delete the zone; return False if it was already gone (race)."""
+        return delete_zone(self._rpc(), self._server, name)
+
+    def set_properties(self, name: str, writes: list[tuple[str, int]]) -> None:
+        """Write the zone properties in the given order."""
+        conn = self._rpc()
+        for property_name, value in writes:
+            set_zone_property(conn, self._server, name, property_name, value)

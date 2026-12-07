@@ -320,3 +320,256 @@ def _relative_name(samdb, node_dn, zone_dn):
     relative = ldb.Dn(samdb, str(node_dn))
     relative.remove_base_components(len(zone_dn))
     return ".".join(relative.get_component_value(index) for index in range(len(relative)))
+
+
+class SambaDnsRecordIO:
+    """DNS record I/O over the shared LDAP connection.
+
+    DNS records are the multi-valued ``dnsRecord`` attribute (NDR-packed
+    ``dnsp.DnssrvRpcRecord``) on ``dnsNode`` objects under the zone. All reads and
+    writes go through the ``SamDB`` that ``connect_samdb`` opens (GSSAPI sign+seal
+    LDAP with the caller's credentials) - no RPC - the same connection base as
+    the other modules. The ``samba``/``ldb`` bindings are imported lazily via the
+    shared module_utils helpers, so importing this module never requires them.
+    """
+
+    def __init__(self, samdb):
+        self.samdb = samdb
+        self._zone_dns = {}
+
+    def _zone_dn(self, zone):
+        """Return the zone's DN (cached), or None if the zone does not exist."""
+        if zone not in self._zone_dns:
+            self._zone_dns[zone] = find_zone_dn(self.samdb, zone)
+        return self._zone_dns[zone]
+
+    def _node_dn(self, zone, name):
+        """Build the dnsNode DN ``DC=<name>,<zone_dn>`` with the name escaped."""
+        return samba_ldb.build_child_dn(self.samdb, "DC", name, self._zone_dn(zone))
+
+    def _read_node(self, node_dn):
+        """Return ``(raw dnsRecord values, tombstoned)`` of a node, or None if absent.
+
+        Unlike the read path this deliberately sees tombstoned nodes: ``add``
+        has to revive one rather than create a node that already exists.
+        """
+        ldb = samba_ldb.load_ldb()
+        try:
+            res = self.samdb.search(base=node_dn, scope=ldb.SCOPE_BASE, attrs=["dnsRecord", "dNSTombstoned"])
+        except ldb.LdbError as err:
+            if err.args[0] == ldb.ERR_NO_SUCH_OBJECT:
+                return None
+            raise
+        if len(res) == 0:
+            return None
+        element = res[0].get("dnsRecord")
+        raw = list(element) if element is not None else []
+        tombstoned = (samba_ldb.first_value(res[0], "dNSTombstoned") or "").upper() == "TRUE"
+        return raw, tombstoned
+
+    def zone_exists(self, zone):
+        """True if the DNS zone exists."""
+        return self._zone_dn(zone) is not None
+
+    def read(self, zone, name):
+        """Return the managed record specs at ``name``, or None if name is absent."""
+        return read_node_specs(self.samdb, self._node_dn(zone, name))
+
+    def _unpack(self, raw):
+        """Unpack raw dnsRecord values into records (tombstones included)."""
+        ndr = load_ndr()
+        dnsp = load_dnsp()
+        return [ndr.ndr_unpack(dnsp.DnssrvRpcRecord, value) for value in raw]
+
+    def _live_records(self, raw):
+        """Unpack raw values into records, dropping tombstones."""
+        dnsp = load_dnsp()
+        return [rec for rec in self._unpack(raw) if rec.wType != dnsp.DNS_TYPE_TOMBSTONE]
+
+    def _revive(self, node_dn, raw, spec, serial):
+        """Bring a tombstoned node back to life with the desired record on it.
+
+        When the last record of a name is removed, samba keeps the dnsNode as a
+        tombstone (``dNSTombstoned=TRUE`` plus a single tombstone record) instead
+        of deleting it, and the DNS server never answers such a node. Merely
+        appending a value would leave the flag set, so the records are replaced
+        (live ones kept, the tombstone dropped, the desired one added) and the
+        flag is cleared in one modify - the state samba's own
+        ``dns_common_replace`` writes when it revives a node.
+        """
+        ldb = samba_ldb.load_ldb()
+        ndr = load_ndr()
+        records = [rec for rec in self._live_records(raw) if not self._matches(rec, spec)]
+        records.append(build_record(spec, serial))
+        message = ldb.Message(node_dn)
+        message["dnsRecord"] = ldb.MessageElement(
+            [ndr.ndr_pack(rec) for rec in records], ldb.FLAG_MOD_REPLACE, "dnsRecord"
+        )
+        message["dNSTombstoned"] = ldb.MessageElement("FALSE", ldb.FLAG_MOD_REPLACE, "dNSTombstoned")
+        self.samdb.modify(message)
+
+    def _create_node(self, node_dn, spec, serial):
+        """Create a new dnsNode holding the single desired record."""
+        ldb = samba_ldb.load_ldb()
+        ndr = load_ndr()
+        message = ldb.Message(node_dn)
+        message["objectClass"] = ldb.MessageElement(["top", "dnsNode"], ldb.FLAG_MOD_ADD, "objectClass")
+        message["dnsRecord"] = ldb.MessageElement(
+            [ndr.ndr_pack(build_record(spec, serial))], ldb.FLAG_MOD_ADD, "dnsRecord"
+        )
+        self.samdb.add(message)
+
+    def _serial(self, zone):
+        """Raise the zone's SOA serial for the change about to be written; return it."""
+        return bump_soa_serial(self.samdb, self._zone_dn(zone))
+
+    def _matching_values(self, raw, spec):
+        """Return the raw dnsRecord values whose record has the identity of ``spec``."""
+        ndr = load_ndr()
+        dnsp = load_dnsp()
+        return [value for value in raw if self._matches(ndr.ndr_unpack(dnsp.DnssrvRpcRecord, value), spec)]
+
+    @staticmethod
+    def _is_tombstone(value):
+        """True if a raw dnsRecord value holds a tombstone record."""
+        ndr = load_ndr()
+        dnsp = load_dnsp()
+        return ndr.ndr_unpack(dnsp.DnssrvRpcRecord, value).wType == dnsp.DNS_TYPE_TOMBSTONE
+
+    @staticmethod
+    def _ttl(value):
+        """Return the TTL stored in a raw dnsRecord value."""
+        ndr = load_ndr()
+        dnsp = load_dnsp()
+        return ndr.ndr_unpack(dnsp.DnssrvRpcRecord, value).dwTtlSeconds
+
+    def add(self, zone, name, spec):
+        """Add the record, creating or reviving the node if needed. Returns False if present.
+
+        An existing live node is extended with a single ``dnsRecord`` value
+        (FLAG_MOD_ADD), so other records on the name - including the SOA at the
+        apex - are left untouched rather than rewritten. A tombstoned node is
+        revived instead (see :meth:`_revive`). The zone serial is raised right
+        before the write, as samba-tool does, never for a no-op.
+        """
+        ldb = samba_ldb.load_ldb()
+        ndr = load_ndr()
+        node_dn = self._node_dn(zone, name)
+        node = self._read_node(node_dn)
+        serial = None
+        if node is None:
+            serial = self._serial(zone)
+            try:
+                self._create_node(node_dn, spec, serial)
+                return True
+            except ldb.LdbError as err:
+                if err.args[0] != ldb.ERR_ENTRY_ALREADY_EXISTS:
+                    raise
+                # Created concurrently between the read and the add; fall through
+                # to the modify path against the now-existing node.
+                node = self._read_node(node_dn)
+                if node is None:
+                    raise
+        raw, tombstoned = node
+        if tombstoned:
+            self._revive(node_dn, raw, spec, self._serial(zone) if serial is None else serial)
+            return True
+        if any(self._matches(rec, spec) for rec in self._live_records(raw)):
+            return False
+        if serial is None:
+            serial = self._serial(zone)
+        message = ldb.Message(node_dn)
+        message["dnsRecord"] = ldb.MessageElement(
+            [ndr.ndr_pack(build_record(spec, serial))], ldb.FLAG_MOD_ADD, "dnsRecord"
+        )
+        try:
+            self.samdb.modify(message)
+        except ldb.LdbError as err:
+            if err.args[0] == ldb.ERR_ATTRIBUTE_OR_VALUE_EXISTS:
+                # Added concurrently with identical bytes; the desired state holds.
+                return False
+            raise
+        return True
+
+    def update(self, zone, name, spec):
+        """Give the record with the identity of ``spec`` the desired TTL.
+
+        Returns False if the stored TTL already matches. The old value is
+        deleted and the rebuilt one added in a single modify (compare-and-swap):
+        a value rewritten concurrently fails with ERR_NO_SUCH_ATTRIBUTE and the
+        node is re-read rather than overwritten. A record gone meanwhile is
+        added again, so the desired state holds either way.
+        """
+        ldb = samba_ldb.load_ldb()
+        ndr = load_ndr()
+        node_dn = self._node_dn(zone, name)
+        attempt = 0
+        while True:
+            node = self._read_node(node_dn)
+            if node is None or node[1]:
+                return self.add(zone, name, spec)
+            matched = self._matching_values(node[0], spec)
+            if not matched:
+                return self.add(zone, name, spec)
+            if all(self._ttl(value) == spec["ttl"] for value in matched):
+                return False
+            serial = self._serial(zone)
+            message = ldb.Message(node_dn)
+            message.add(ldb.MessageElement(matched, ldb.FLAG_MOD_DELETE, "dnsRecord"))
+            message.add(ldb.MessageElement(
+                [ndr.ndr_pack(build_record(spec, serial))], ldb.FLAG_MOD_ADD, "dnsRecord"
+            ))
+            try:
+                self.samdb.modify(message)
+                return True
+            except ldb.LdbError as err:
+                attempt += 1
+                if err.args[0] != ldb.ERR_NO_SUCH_ATTRIBUTE or attempt >= CAS_RETRIES:
+                    raise
+
+    def remove(self, zone, name, spec):
+        """Remove the record. Returns False if it was already absent.
+
+        Only the exact stored values of the matching record are deleted, so a
+        record added concurrently on the same name survives (the attribute is
+        never rewritten as a whole). When the last live record goes, the node
+        is tombstoned in the same modify - a tombstone record plus
+        ``dNSTombstoned=TRUE``, the state samba itself leaves behind for its
+        garbage collection. A value that vanished meanwhile fails with
+        ERR_NO_SUCH_ATTRIBUTE and the node is re-read.
+        """
+        ldb = samba_ldb.load_ldb()
+        ndr = load_ndr()
+        node_dn = self._node_dn(zone, name)
+        attempt = 0
+        while True:
+            node = self._read_node(node_dn)
+            if node is None or node[1]:
+                return False
+            raw = node[0]
+            matched = self._matching_values(raw, spec)
+            if not matched:
+                return False
+            stale = [value for value in raw if value not in matched and self._is_tombstone(value)]
+            live_left = len(raw) - len(matched) - len(stale)
+            serial = self._serial(zone)
+            message = ldb.Message(node_dn)
+            message.add(ldb.MessageElement(matched + stale, ldb.FLAG_MOD_DELETE, "dnsRecord"))
+            if live_left == 0:
+                message.add(ldb.MessageElement(
+                    [ndr.ndr_pack(tombstone_record(serial))], ldb.FLAG_MOD_ADD, "dnsRecord"
+                ))
+                message["dNSTombstoned"] = ldb.MessageElement("TRUE", ldb.FLAG_MOD_REPLACE, "dNSTombstoned")
+            try:
+                self.samdb.modify(message)
+                return True
+            except ldb.LdbError as err:
+                attempt += 1
+                if err.args[0] != ldb.ERR_NO_SUCH_ATTRIBUTE or attempt >= CAS_RETRIES:
+                    raise
+
+    @staticmethod
+    def _matches(rec, spec):
+        """True if a stored record matches the desired spec (same identity)."""
+        rec_spec = record_to_spec(rec)
+        return rec_spec is not None and logic.records_equal(rec_spec, spec)

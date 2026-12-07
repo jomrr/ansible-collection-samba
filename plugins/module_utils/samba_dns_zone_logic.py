@@ -219,3 +219,19 @@ def run(params: Mapping[str, Any], check_mode: bool, io: ZoneIO) -> dict[str, An
         "zone": public_state(name, replication, after),
         "diff": build_diff(name, before, after),
     }
+
+
+def argument_spec():
+    """Return the options that describe one object, without the connection options.
+
+    The single module takes them at the top level, the batch module once per
+    list element - one source, so defaults and validation cannot drift.
+    """
+    return {
+        "name": {"type": "str", "required": True},
+        "aging": {"type": "bool"},
+        "norefresh_interval": {"type": "int"},
+        "refresh_interval": {"type": "int"},
+        "replication": {"type": "str", "default": "domain", "choices": REPLICATION_CHOICES},
+        "state": {"type": "str", "default": "present", "choices": ["present", "absent"]},
+    }

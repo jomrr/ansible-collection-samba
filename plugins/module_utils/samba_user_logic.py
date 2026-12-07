@@ -380,3 +380,32 @@ def run(params, check_mode, io):
 
     result["user"] = public_state(io.read_current(username), username)
     return result
+
+
+def argument_spec():
+    """Return the options that describe one object, without the connection options.
+
+    The single module takes them at the top level, the batch module once per
+    list element - one source, so defaults and validation cannot drift.
+    """
+    return {
+        "username": {"type": "str", "required": True, "aliases": ["name", "samaccountname"]},
+        "given_name": {"type": "str"},
+        "surname": {"type": "str"},
+        "display_name": {"type": "str"},
+        "email": {"type": "str"},
+        "description": {"type": "str"},
+        "home_directory": {"type": "str"},
+        "home_drive": {"type": "str"},
+        "uid_number": {"type": "int"},
+        "gid_number": {"type": "int"},
+        "unix_home_directory": {"type": "str"},
+        "login_shell": {"type": "str"},
+        "gecos": {"type": "str"},
+        "enabled": {"type": "bool"},
+        "password": {"type": "str", "no_log": True},
+        # Not a secret: says so, or AnsibleModule warns about the name (once per list element).
+        "update_password": {"type": "str", "default": "on_create", "choices": ["on_create", "always"], "no_log": False},
+        "path": {"type": "str"},
+        "state": {"type": "str", "default": "present", "choices": ["present", "absent"]},
+    }

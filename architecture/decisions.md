@@ -742,3 +742,74 @@ Implemented with unit tests (planner, catalog consistency, I/O) and covered in
 the default Molecule scenario: all three extensions applied on the single DC,
 idempotent on the re-run, `ldbsearch` confirms the entries and a user takes an
 `sshPublicKey` through the extended `user` class.
+
+---
+
+## Batch modules (samba_ous / samba_users / samba_groups / samba_dns_zones / samba_dns_records)
+
+### Context
+
+The object modules manage one object per call. In a loop every element costs a
+task round trip, an LDAP connection and a Kerberos login; a run that changes
+nothing over a few dozen objects takes minutes. Requested by the maintainer:
+per object kind one module that manages a whole list over one
+connection, with the single modules and their behaviour unchanged.
+
+### Decision
+
+- **Five modules, named in the plural**, each with the connection options once
+  and one list option (`ous`, `users`, `groups`, `zones`, `records`). All are in
+  the `jomrr.samba.all` action group.
+- **One source per object kind.** The per-object options are `argument_spec()`
+  in the logic module (plus `REQUIRED_IF` for records), used by the single
+  module as its spec and by the batch module as the sub-spec of its list, so
+  defaults, aliases, choices, `no_log` and `required_if` cannot drift. The I/O
+  classes moved from the module files into `module_utils` (Ansible ships a
+  module only its `module_utils`), unchanged; the single modules import them.
+- **One element is one `logic.run()`.** The batch module connects once, builds
+  one I/O instance and calls the single module's `run` per element in list
+  order (`samba_batch.Batch`). An element therefore ends in the same state and
+  reports the same change as the single module would. `samba_dns_zones` keeps
+  the lazy DNS-RPC connection of the shared I/O instance: at most one, none if
+  no zone changes.
+- **Result.** `<list>` holds, per element, its identifier, `changed` and what
+  the single module returns; `changed_<list>` holds the identifiers of the
+  changed elements; `diff` is the list of the single modules' diffs, each
+  headed by its identifier. Not `results`: Ansible reserves that name for
+  loops. A record is identified by zone, name, type and value, an OU by name
+  and path, the others by their name.
+- **Failure.** The first failing element ends the call with `fail_json`. Nothing
+  is taken back; the message names the element (position and identifier) and
+  the identifiers already changed, and the result carries `<list>` and
+  `changed_<list>` of the elements handled so far.
+- **Groups in two passes** (`samba_group_logic.run_list`): first every element
+  without its `members` (create, modify, remove), then the memberships of the
+  elements that give `members`. A group can so name a group that stands later
+  in the list. The two results of an element are merged into what the single
+  module reports. An element without `members` leaves the memberships alone.
+- **Check mode sees the list.** Only in check mode the I/O is a subclass
+  (`PlannedOuIO`, `PlannedGroupIO`) that remembers what earlier elements would
+  create and answers `parent_exists` and `resolve_members` with it (DN
+  equality through `ldb.Dn`). A real run uses the plain I/O class.
+- **Passwords.** `password` is `no_log` as a sub-option; the logic never puts a
+  password into a result, diff or error, so `changed_users` can be shown.
+
+### Limits (documented in the modules)
+
+- Check mode knows dependencies within one call only: a user in an OU that a
+  `samba_ous` task would create fails in check mode, as `samba_user` does.
+- An object listed twice is predicted against the unchanged directory the
+  second time in check mode.
+- A group created in the first pass stays if its membership fails in the
+  second (nothing is taken back); `samba_group` on its own undoes its create.
+- `samba_dns_records` raises the zone serial per changed record, as
+  `samba_dns_record` does.
+
+### Status
+
+Implemented with unit tests (the frame, and per module `main()` end to end
+against a faked directory: mixed lists, check mode, equality with the single
+module in both directions, failure at the third of five, one connection for 50
+elements) and covered in the default Molecule scenario: each batch module finds
+the single module's objects unchanged and the reverse, and mixed lists run in
+check mode (nothing written), for real, and again without a change.

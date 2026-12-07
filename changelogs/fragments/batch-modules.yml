@@ -1,0 +1,14 @@
+---
+minor_changes:
+  - New module samba_ous to manage a list of organizational units in one call over one connection; each element
+    takes the options of samba_ou, and check mode predicts an OU inside one an earlier element creates.
+  - New module samba_users to manage a list of users in one call over one connection; each element takes the
+    options of samba_user, passwords stay out of every output and C(changed_users) names the changed users.
+  - New module samba_groups to manage a list of groups in one call over one connection; each element takes the
+    options of samba_group, and memberships are set after all groups exist, so a group can name another group of
+    the list as member.
+  - New module samba_dns_zones to manage a list of DNS zones in one call over one connection; each element takes
+    the options of samba_dns_zone.
+  - New module samba_dns_records to manage a list of DNS records in one call over one connection; each element
+    takes the options of samba_dns_record.
+  - samba_user - C(update_password) is declared as not secret, so AnsibleModule no longer warns about its name.

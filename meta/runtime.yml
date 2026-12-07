@@ -5,16 +5,21 @@ action_groups:
   # module_defaults (group/jomrr.samba.all).
   all:
     - samba_user
+    - samba_users
     - samba_user_info
     - samba_group
+    - samba_groups
     - samba_group_info
     - samba_computer
     - samba_computer_info
     - samba_ou
+    - samba_ous
     - samba_ou_info
     - samba_dns_record
+    - samba_dns_records
     - samba_dns_record_info
     - samba_dns_zone
+    - samba_dns_zones
     - samba_dns_zone_info
     - samba_password_policy
     - samba_password_settings

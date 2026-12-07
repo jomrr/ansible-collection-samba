@@ -420,3 +420,69 @@ def run(params, check_mode, io):
         result["diff"] = {"before": {}, "after": {}}
     result["group"] = public_state(io.read_current(name), name)
     return result
+
+
+def argument_spec():
+    """Return the options that describe one object, without the connection options.
+
+    The single module takes them at the top level, the batch module once per
+    list element - one source, so defaults and validation cannot drift.
+    """
+    return {
+        "name": {"type": "str", "required": True, "aliases": ["samaccountname"]},
+        "scope": {"type": "str", "choices": ["global", "domain_local", "universal"]},
+        "category": {"type": "str", "choices": ["security", "distribution"]},
+        "description": {"type": "str"},
+        "gid_number": {"type": "int"},
+        "members": {"type": "list", "elements": "str"},
+        "members_purge": {"type": "bool", "default": False},
+        "path": {"type": "str"},
+        "state": {"type": "str", "default": "present", "choices": ["present", "absent"]},
+    }
+
+
+def merge_passes(first, second):
+    """Combine an element's two real-run passes into what one :func:`run` reports.
+
+    ``first`` created or changed the group without looking at its members,
+    ``second`` then settled the membership.
+    """
+    if not first["changed"]:
+        return second
+    if not second["changed"]:
+        return {**first, "group": second["group"]}
+    return {
+        "changed": True,
+        "action": first["action"],
+        "diff": {"before": first["diff"]["before"], "after": second["diff"]["after"]},
+        "group": second["group"],
+    }
+
+
+def run_list(batch, groups, check_mode, io):
+    """Manage a list of groups in two passes and return the batch result.
+
+    The first pass creates, changes or removes every group without touching
+    membership; the second settles the members of the elements that name any.
+    So groups of one list can name each other as members whatever their order.
+    Each pass is :func:`run`, and an element ends up reported as a single run
+    with its full options would report it.
+
+    In check mode the first pass writes nothing, so the second pass alone
+    predicts the element; ``io`` then also provides ``plan_create`` and
+    resolves the groups this list would create. Unlike a single run, a
+    membership that fails leaves a group the first pass created in place.
+    """
+    first = {}
+    for group in groups:
+        result = batch.attempt(group, lambda group=group: run({**group, "members": None}, check_mode, io))
+        if check_mode and result["action"] == _ACTION_LABEL["create"]:
+            io.plan_create(group["name"], group.get("path"))
+        batch.record(group, result)
+        first[id(group)] = result
+    for group in groups:
+        if group["state"] != "present" or group.get("members") is None:
+            continue
+        second = batch.attempt(group, lambda group=group: run(group, check_mode, io))
+        batch.record(group, second if check_mode else merge_passes(first[id(group)], second))
+    return batch.result()

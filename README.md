@@ -27,16 +27,21 @@ setup).
 | Module | Purpose | idempotent | check_mode |
 | ------ | ------- | ---------- | ---------- |
 | `samba_user` | Create, modify and remove users (incl. home folder and RFC2307/POSIX attributes) | yes | yes |
+| `samba_users` | Manage a list of users in one call (the options of `samba_user` per element) | yes | yes |
 | `samba_user_info` | Query users | n/a (read) | n/a |
 | `samba_group` | Create, modify and remove groups (scope, category, members, gid) | yes | yes |
+| `samba_groups` | Manage a list of groups in one call; memberships are set after all groups exist | yes | yes |
 | `samba_group_info` | Query groups | n/a (read) | n/a |
 | `samba_computer` | Move computer accounts into a container; domain controllers excluded | yes | yes |
 | `samba_computer_info` | Query computer accounts | n/a (read) | n/a |
 | `samba_ou` | Create, modify and remove organizational units | yes | yes |
+| `samba_ous` | Manage a list of organizational units in one call | yes | yes |
 | `samba_ou_info` | Query organizational units | n/a (read) | n/a |
 | `samba_dns_record` | Manage DNS records (A, AAAA, CNAME, PTR, NS, MX, SRV, TXT) | yes | yes |
+| `samba_dns_records` | Manage a list of DNS records in one call | yes | yes |
 | `samba_dns_record_info` | Query DNS records | n/a (read) | n/a |
 | `samba_dns_zone` | Create and remove AD-integrated DNS zones (forward/reverse), set record aging | yes | yes |
+| `samba_dns_zones` | Manage a list of DNS zones in one call | yes | yes |
 | `samba_dns_zone_info` | Query DNS zones | n/a (read) | n/a |
 | `samba_password_policy` | Manage the domain password policy (length, history, ages, lockout, complexity) | yes | yes |
 | `samba_password_settings` | Manage fine-grained password settings objects (PSOs) and their subjects | yes | yes |
@@ -380,6 +385,54 @@ Query state back through an `*_info` module (read-only, `changed: false`):
 The `*_info` modules return the same field names the managing modules accept as
 input, so their output can be fed straight back as write input.
 
+### Many objects in one call
+
+A loop over `samba_user` and its siblings pays for a connection and a Kerberos
+login per element. The batch modules (`samba_ous`, `samba_users`,
+`samba_groups`, `samba_dns_zones`, `samba_dns_records`) take the whole list
+instead and work through it in order over one connection. Each element takes
+exactly the options of the single module, `state` included, and ends in the
+same state with the same change report:
+
+```yaml
+    - name: Ensure the OUs
+      jomrr.samba.samba_ous:
+        ous:
+          - name: staff
+            path: DC=example,DC=com
+          - name: engineering
+            path: OU=staff,DC=example,DC=com
+
+    - name: Ensure the users
+      jomrr.samba.samba_users:
+        users:
+          - username: jdoe
+            given_name: John
+            surname: Doe
+            password: "{{ vault_jdoe_password }}"
+            path: OU=engineering,OU=staff,DC=example,DC=com
+          - username: former
+            state: absent
+      register: users
+
+    - name: Ensure the groups (a group may name another one of the list)
+      jomrr.samba.samba_groups:
+        groups:
+          - name: staff
+            members: [engineers]
+          - name: engineers
+            members: [jdoe]
+            members_purge: true
+```
+
+The result lists every element with its identifier and `changed`, and the
+changed identifiers on their own (`users.changed_users`, safe to show: no
+password is in any output). The first failing element ends the call; nothing
+is taken back, and the message names the element and what was already changed.
+Check mode predicts each element, including one that depends on an earlier
+element of the same call (an OU inside an OU the list creates, a group naming a
+group the list creates); it does not see what another task would have created.
+
 ### Domain lifecycle
 
 The lifecycle modules run **on the target host** and do not use the action group.
@@ -455,6 +508,7 @@ decisions behind the collection:
 
 - Samba backend (native Python bindings) and lazy-import encapsulation
 - Connection model (explicit GSSAPI credentials, sign + seal, in-memory ccache)
+- Batch modules (one connection per list, the single modules' logic per element)
 - Domain lifecycle (provision and the join family): split by join mechanism and
   artifact, bindings everywhere with one deliberate `adcli` CLI exception (sssd)
 - Container runtime (rootless Podman) and DC test topology

@@ -187,60 +187,14 @@ zone:
 """
 
 from ansible.module_utils.basic import AnsibleModule
-from ansible_collections.jomrr.samba.plugins.module_utils import samba_dns_conn, samba_dns_io
 from ansible_collections.jomrr.samba.plugins.module_utils import samba_dns_zone_logic as logic
 from ansible_collections.jomrr.samba.plugins.module_utils.samba_conn import connect_samdb, connection_argument_spec, run_or_fail
-
-
-class SambaDnsZoneIO:
-    """Zone I/O: state via local LDB; create, delete and options via the dnsserver RPC.
-
-    The RPC connection (caller credentials) is opened lazily, only when a write
-    is actually performed - check-mode and idempotent runs touch the LDB only.
-    All samba access goes through the shared lazy-import helpers.
-    """
-
-    def __init__(self, module, samdb):
-        self.module = module
-        self.samdb = samdb
-        self._conn = None
-        self._server = None
-
-    def _rpc(self):
-        if self._conn is None:
-            self._conn, self._server = samba_dns_conn.connect_dnsserver(self.module)
-        return self._conn
-
-    def read_options(self, name: str) -> dict[str, int] | None:
-        """Return the zone's stored aging properties, or None if it does not exist."""
-        entries = samba_dns_io.list_zone_entries(self.samdb, name)
-        return entries[0][2] if entries else None
-
-    def create(self, name, replication):
-        """Create the zone; return False if it already existed (race)."""
-        return samba_dns_conn.create_zone(self._rpc(), self._server, name, replication)
-
-    def delete(self, name):
-        """Delete the zone; return False if it was already gone (race)."""
-        return samba_dns_conn.delete_zone(self._rpc(), self._server, name)
-
-    def set_properties(self, name: str, writes: list[tuple[str, int]]) -> None:
-        """Write the zone properties in the given order."""
-        conn = self._rpc()
-        for property_name, value in writes:
-            samba_dns_conn.set_zone_property(conn, self._server, name, property_name, value)
+from ansible_collections.jomrr.samba.plugins.module_utils.samba_dns_conn import SambaDnsZoneIO
 
 
 def main():
     """Module entry point."""
-    argument_spec = {
-        "name": {"type": "str", "required": True},
-        "aging": {"type": "bool"},
-        "norefresh_interval": {"type": "int"},
-        "refresh_interval": {"type": "int"},
-        "replication": {"type": "str", "default": "domain", "choices": logic.REPLICATION_CHOICES},
-        "state": {"type": "str", "default": "present", "choices": ["present", "absent"]},
-    }
+    argument_spec = logic.argument_spec()
     argument_spec.update(connection_argument_spec())
     module = AnsibleModule(argument_spec=argument_spec, supports_check_mode=True)
 

@@ -153,3 +153,29 @@ def run(params, check_mode, io):
 
     result["ou"] = public_state(io.read_current(name, path), name, path)
     return result
+
+
+def argument_spec():
+    """Return the options that describe one object, without the connection options.
+
+    The single module takes them at the top level, the batch module once per
+    list element - one source, so defaults and validation cannot drift.
+    """
+    return {
+        "name": {"type": "str", "required": True},
+        "path": {"type": "str", "required": True},
+        "description": {"type": "str"},
+        "state": {"type": "str", "default": "present", "choices": ["present", "absent"]},
+    }
+
+
+def run_element(params, check_mode, io):
+    """Run one element of a batch: :func:`run`, plus the check-mode bookkeeping.
+
+    In check mode ``io`` also provides ``plan_create``, so a later element of
+    the same list can name an OU as its parent that only a real run creates.
+    """
+    result = run(params, check_mode, io)
+    if check_mode and result["action"] == _ACTION_LABEL["create"]:
+        io.plan_create(params["name"], params["path"])
+    return result

@@ -4,6 +4,91 @@
 - name: Verify
   hosts: all
   gather_facts: false
+  vars:
+    # A password of its own, so that finding it nowhere in a result says
+    # something about the list elements (and not about bind_password).
+    _batch_password: "B@tch-Passw0rd-Int3gration"
+    # Each list: create, modify, remove and unchanged, on the objects the batch
+    # modules created in converge.yml.
+    _batch_ous:
+      - name: vnew
+        path: "{{ samba_base_dn }}"
+      - name: vchild
+        path: "OU=vnew,{{ samba_base_dn }}"
+      - name: inner
+        path: "OU=batch,{{ samba_base_dn }}"
+        description: Changed by the batch
+      - name: bdrop
+        path: "OU=batch,{{ samba_base_dn }}"
+        state: absent
+      - name: batch
+        path: "{{ samba_base_dn }}"
+        description: Batch OU
+    _batch_users:
+      - username: vuser
+        given_name: Verify
+        surname: User
+        password: "{{ _batch_password }}"
+      - username: bjane
+        display_name: Changed by the batch
+        password: "{{ _batch_password }}"
+        path: "OU=batch,{{ samba_base_dn }}"
+      - username: bgone
+        state: absent
+      - username: bjohn
+        password: "{{ _batch_password }}"
+    _batch_groups:
+      - name: vstaff
+        members:
+          - vteam
+          - bjane
+      - name: vteam
+        path: "OU=batch,{{ samba_base_dn }}"
+      - name: bstaff
+        description: Changed by the batch
+        members:
+          - bjohn
+        members_purge: true
+      - name: bteam
+        path: "OU=batch,{{ samba_base_dn }}"
+        members:
+          - bjane
+      - name: gstaff
+        path: "OU=loc_a,{{ samba_base_dn }}"
+        description: Members not managed here
+        members_purge: true
+      - name: bgonegroup
+        state: absent
+      - name: posixnew
+        gid_number: 10001
+        path: "OU=loc_a,{{ samba_base_dn }}"
+    _batch_zones:
+      - name: zverify.example.com
+      - name: zbatch.example.com
+        aging: false
+      - name: zbatchgone.example.com
+        state: absent
+      - name: ztest.example.com
+    _batch_records:
+      - zone: zbatch.example.com
+        name: vhost
+        type: A
+        value: 192.0.2.61
+      - zone: zbatch.example.com
+        name: bhost
+        type: A
+        value: 192.0.2.51
+        ttl: 600
+      - zone: zbatch.example.com
+        name: bold
+        type: A
+        value: 192.0.2.53
+        state: absent
+      - zone: zbatch.example.com
+        name: "@"
+        type: MX
+        value: mail.zbatch.example.com
+        preference: 10
   module_defaults:
     group/jomrr.samba.all:
       server: "{{ samba_fqdn }}"
@@ -793,3 +878,289 @@
       ansible.builtin.assert:
         that:
           - "'sshPublicKey: ssh-ed25519' in _jane_key.stdout"
+
+    # --- batch modules: check mode predicts, the real run does it, a rerun is a no-op ---
+    - name: Verify | samba_ous in check mode (create, create inside it, modify, remove, unchanged)
+      jomrr.samba.samba_ous:
+        ous: "{{ _batch_ous }}"
+      check_mode: true
+      register: _ous_check
+
+    - name: Verify | Read the OUs after the check-mode run
+      jomrr.samba.samba_ou_info:
+        name: "{{ item.name }}"
+        path: "{{ item.path }}"
+      loop: "{{ _batch_ous }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: _ous_after_check
+
+    - name: Verify | samba_ous for real
+      jomrr.samba.samba_ous:
+        ous: "{{ _batch_ous }}"
+      register: _ous_real
+
+    - name: Verify | samba_ous again
+      jomrr.samba.samba_ous:
+        ous: "{{ _batch_ous }}"
+      register: _ous_again
+
+    - name: Verify | Read the OUs after the real run
+      jomrr.samba.samba_ou_info:
+        name: "{{ item.name }}"
+        path: "{{ item.path }}"
+      loop: "{{ _batch_ous }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: _ous_after_real
+
+    - name: Verify | samba_ous predicted every element (the OU inside a planned one too), wrote nothing in check mode, then converged
+      ansible.builtin.assert:
+        that:
+          - _ous_check.ous | map(attribute='changed') | list == [true, true, true, true, false]
+          - _ous_check.ous | map(attribute='action') | list == _ous_real.ous | map(attribute='action') | list
+          - _ous_check.changed_ous == _ous_real.changed_ous
+          - _ous_check.changed_ous | map(attribute='name') | list == ["vnew", "vchild", "inner", "bdrop"]
+          - _ous_after_check.results | map(attribute='ous') | map('length') | list == [0, 0, 1, 1, 1]
+          - _ous_after_check.results[2].ous[0].description == "Inner OU"
+          - _ous_after_real.results | map(attribute='ous') | map('length') | list == [1, 1, 1, 0, 1]
+          - _ous_after_real.results[2].ous[0].description == "Changed by the batch"
+          - _ous_again is not changed
+          - _ous_again.changed_ous == []
+
+    - name: Verify | samba_users in check mode (create, modify, remove, unchanged)
+      jomrr.samba.samba_users:
+        users: "{{ _batch_users }}"
+      check_mode: true
+      register: _users_check
+
+    - name: Verify | Read the users after the check-mode run
+      jomrr.samba.samba_user_info:
+        username: "{{ item.username }}"
+      loop: "{{ _batch_users }}"
+      loop_control:
+        label: "{{ item.username }}"
+      register: _users_after_check
+
+    - name: Verify | samba_users for real
+      jomrr.samba.samba_users:
+        users: "{{ _batch_users }}"
+      register: _users_real
+
+    - name: Verify | samba_users again
+      jomrr.samba.samba_users:
+        users: "{{ _batch_users }}"
+      register: _users_again
+
+    - name: Verify | Read the users after the real run
+      jomrr.samba.samba_user_info:
+        username: "{{ item.username }}"
+      loop: "{{ _batch_users }}"
+      loop_control:
+        label: "{{ item.username }}"
+      register: _users_after_real
+
+    - name: Verify | samba_users predicted every element, wrote nothing in check mode, converged and names the changed users
+      ansible.builtin.assert:
+        that:
+          - _users_check.users | map(attribute='changed') | list == [true, true, true, false]
+          - _users_check.changed_users == ["vuser", "bjane", "bgone"]
+          - _users_real.changed_users == _users_check.changed_users
+          - _users_after_check.results | map(attribute='users') | map('length') | list == [0, 1, 1, 1]
+          - _users_after_real.results | map(attribute='users') | map('length') | list == [1, 1, 0, 1]
+          - _users_after_real.results[1].users[0].display_name == "Changed by the batch"
+          - _users_again is not changed
+
+    - name: Verify | samba_users fails at the third of five elements (its OU does not exist)
+      jomrr.samba.samba_users:
+        users:
+          - username: vfail1
+            password: "{{ _batch_password }}"
+          - username: vfail2
+            password: "{{ _batch_password }}"
+          - username: vfail3
+            password: "{{ _batch_password }}"
+            path: "OU=nosuchou,{{ samba_base_dn }}"
+          - username: vfail4
+            password: "{{ _batch_password }}"
+          - username: vfail5
+            password: "{{ _batch_password }}"
+      register: _users_failed
+      failed_when: _users_failed is not failed
+
+    - name: Verify | Read the five users of the failed call
+      jomrr.samba.samba_user_info:
+        username: "{{ item }}"
+      loop: [vfail1, vfail2, vfail3, vfail4, vfail5]
+      register: _users_after_failure
+
+    - name: Verify | The failure names the element and what was already changed; the first two stay, nothing after
+      ansible.builtin.assert:
+        that:
+          - "'element 3 (vfail3) failed' in _users_failed.msg"
+          - "'already changed and not taken back: vfail1, vfail2' in _users_failed.msg"
+          - _users_failed.changed_users == ["vfail1", "vfail2"]
+          - _users_failed.users | map(attribute='username') | list == ["vfail1", "vfail2"]
+          - _users_after_failure.results | map(attribute='users') | map('length') | list == [1, 1, 0, 0, 0]
+
+    - name: Verify | No password appears in a samba_users result, diff or failure
+      ansible.builtin.assert:
+        that:
+          - _batch_password not in (_users_check | to_json)
+          - _batch_password not in (_users_real | to_json)
+          - _batch_password not in (_users_again | to_json)
+          - _batch_password not in (_users_failed | to_json)
+
+    - name: Verify | samba_groups in check mode (the first group names the second, not yet created, as member)
+      jomrr.samba.samba_groups:
+        groups: "{{ _batch_groups }}"
+      check_mode: true
+      register: _groups_check
+
+    - name: Verify | Read the groups after the check-mode run
+      jomrr.samba.samba_group_info:
+        name: "{{ item.name }}"
+      loop: "{{ _batch_groups }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: _groups_after_check
+
+    - name: Verify | samba_groups for real
+      jomrr.samba.samba_groups:
+        groups: "{{ _batch_groups }}"
+      register: _groups_real
+
+    - name: Verify | samba_groups again
+      jomrr.samba.samba_groups:
+        groups: "{{ _batch_groups }}"
+      register: _groups_again
+
+    - name: Verify | Read the groups after the real run
+      jomrr.samba.samba_group_info:
+        name: "{{ item.name }}"
+      loop: "{{ _batch_groups }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: _groups_after_real
+
+    - name: Verify | samba_groups predicted every element, wrote nothing in check mode, then converged
+      vars:
+        _vstaff_members: "{{ _groups_after_real.results[0].groups[0].members }}"
+        _bstaff_members: "{{ _groups_after_real.results[2].groups[0].members }}"
+        _bteam_members: "{{ _groups_after_real.results[3].groups[0].members }}"
+        _gstaff_members: "{{ _groups_after_real.results[4].groups[0].members }}"
+      ansible.builtin.assert:
+        that:
+          - _groups_check.groups | map(attribute='changed') | list == [true, true, true, true, true, true, false]
+          - _groups_check.groups | map(attribute='action') | list == _groups_real.groups | map(attribute='action') | list
+          - _groups_check.changed_groups == ["vstaff", "vteam", "bstaff", "bteam", "gstaff", "bgonegroup"]
+          - _groups_real.changed_groups == _groups_check.changed_groups
+          - _groups_after_check.results | map(attribute='groups') | map('length') | list == [0, 0, 1, 1, 1, 1, 1]
+          - _groups_after_real.results | map(attribute='groups') | map('length') | list == [1, 1, 1, 1, 1, 0, 1]
+          # vstaff: the group created later in the same list, and a user.
+          - _vstaff_members | length == 2
+          - _vstaff_members | map('lower') | select('search', '^cn=vteam,ou=batch,') | list | length == 1
+          # bstaff (members_purge on): only the listed member is left.
+          - _bstaff_members | length == 1
+          - _bstaff_members[0] | lower is search('^cn=bjohn,')
+          # bteam (members_purge off): the listed member was added to the one it had.
+          - _bteam_members | length == 2
+          # gstaff (no members given): its member stays, whatever members_purge says.
+          - _gstaff_members | length == 1
+          - _gstaff_members[0] | lower is search('^cn=jane,')
+          - _groups_again is not changed
+
+    - name: Verify | samba_dns_zones in check mode (create, modify, remove, unchanged)
+      jomrr.samba.samba_dns_zones:
+        zones: "{{ _batch_zones }}"
+      check_mode: true
+      register: _zones_check
+
+    - name: Verify | Read the zones after the check-mode run
+      jomrr.samba.samba_dns_zone_info:
+        name: "{{ item.name }}"
+      loop: "{{ _batch_zones }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: _zones_after_check
+
+    - name: Verify | samba_dns_zones for real
+      jomrr.samba.samba_dns_zones:
+        zones: "{{ _batch_zones }}"
+      register: _zones_real
+
+    - name: Verify | samba_dns_zones again
+      jomrr.samba.samba_dns_zones:
+        zones: "{{ _batch_zones }}"
+      register: _zones_again
+
+    - name: Verify | Read the zones after the real run
+      jomrr.samba.samba_dns_zone_info:
+        name: "{{ item.name }}"
+      loop: "{{ _batch_zones }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: _zones_after_real
+
+    - name: Verify | samba_dns_zones predicted every element, wrote nothing in check mode, then converged
+      ansible.builtin.assert:
+        that:
+          - _zones_check.zones | map(attribute='changed') | list == [true, true, true, false]
+          - _zones_check.changed_zones == ["zverify.example.com", "zbatch.example.com", "zbatchgone.example.com"]
+          - _zones_real.changed_zones == _zones_check.changed_zones
+          - _zones_after_check.results | map(attribute='zones') | map('length') | list == [0, 1, 1, 1]
+          - _zones_after_check.results[1].zones[0].aging is true
+          - _zones_after_real.results | map(attribute='zones') | map('length') | list == [1, 1, 0, 1]
+          - _zones_after_real.results[1].zones[0].aging is false
+          - _zones_again is not changed
+
+    - name: Verify | samba_dns_records in check mode (create, modify, remove, unchanged)
+      jomrr.samba.samba_dns_records:
+        records: "{{ _batch_records }}"
+      check_mode: true
+      register: _records_check
+
+    - name: Verify | Read the records after the check-mode run
+      jomrr.samba.samba_dns_record_info:
+        zone: "{{ item.zone }}"
+        name: "{{ item.name }}"
+        type: "{{ item.type }}"
+      loop: "{{ _batch_records }}"
+      loop_control:
+        label: "{{ item.name }} {{ item.type }}"
+      register: _records_after_check
+
+    - name: Verify | samba_dns_records for real
+      jomrr.samba.samba_dns_records:
+        records: "{{ _batch_records }}"
+      register: _records_real
+
+    - name: Verify | samba_dns_records again
+      jomrr.samba.samba_dns_records:
+        records: "{{ _batch_records }}"
+      register: _records_again
+
+    - name: Verify | Read the records after the real run
+      jomrr.samba.samba_dns_record_info:
+        zone: "{{ item.zone }}"
+        name: "{{ item.name }}"
+        type: "{{ item.type }}"
+      loop: "{{ _batch_records }}"
+      loop_control:
+        label: "{{ item.name }} {{ item.type }}"
+      register: _records_after_real
+
+    - name: Verify | samba_dns_records predicted every element, wrote nothing in check mode, then converged
+      vars:
+        _bhost_before: "{{ _records_after_check.results[1].records | selectattr('value', 'equalto', '192.0.2.51') | first }}"
+        _bhost_after: "{{ _records_after_real.results[1].records | selectattr('value', 'equalto', '192.0.2.51') | first }}"
+      ansible.builtin.assert:
+        that:
+          - _records_check.records | map(attribute='changed') | list == [true, true, true, false]
+          - _records_check.changed_records | map(attribute='name') | list == ["vhost", "bhost", "bold"]
+          - _records_real.changed_records == _records_check.changed_records
+          - _records_after_check.results | map(attribute='records') | map('length') | list == [0, 2, 1, 1]
+          - _bhost_before.ttl != 600
+          - _records_after_real.results | map(attribute='records') | map('length') | list == [1, 2, 0, 1]
+          - _bhost_after.ttl == 600
+          - _records_again is not changed

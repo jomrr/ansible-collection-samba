@@ -127,127 +127,14 @@ ou:
 """
 
 from ansible.module_utils.basic import AnsibleModule
-from ansible_collections.jomrr.samba.plugins.module_utils import samba_ldb, samba_ou_io
 from ansible_collections.jomrr.samba.plugins.module_utils import samba_ou_logic as logic
 from ansible_collections.jomrr.samba.plugins.module_utils.samba_conn import connect_samdb, connection_argument_spec, run_or_fail
-
-
-class SambaOuIO:
-    """LDB read/write operations for organizational units.
-
-    The ldb bindings are imported lazily (via the shared
-    ``samba_ldb.load_ldb``), so importing this module never requires them.
-    DNs are built with ``ldb.Dn.set_component`` so the name value is escaped and
-    cannot inject extra DN components.
-    """
-
-    def __init__(self, samdb):
-        self.samdb = samdb
-
-    def _ou_dn(self, name, path):
-        """Build the OU distinguished name safely from ``name`` and ``path``."""
-        try:
-            parent = samba_ldb.parse_dn(self.samdb, path)
-        except ValueError:
-            raise logic.SambaOuError(f"path '{path}' is not a valid distinguished name")
-        return samba_ldb.build_child_dn(self.samdb, "OU", name, parent)
-
-    def parent_exists(self, path):
-        """Return True if the parent container ``path`` exists (a read-only probe)."""
-        try:
-            parent = samba_ldb.parse_dn(self.samdb, path)
-        except ValueError:
-            raise logic.SambaOuError(f"path '{path}' is not a valid distinguished name")
-        return samba_ldb.dn_exists(self.samdb, parent)
-
-    def read_current(self, name, path):
-        """Return the normalized current state of the OU or ``None``."""
-        ldb = samba_ldb.load_ldb()
-        dn = self._ou_dn(name, path)
-        try:
-            res = self.samdb.search(base=dn, scope=ldb.SCOPE_BASE, attrs=samba_ou_io.OU_ATTRS)
-        except ldb.LdbError as err:
-            if err.args[0] == ldb.ERR_NO_SUCH_OBJECT:
-                return None
-            raise
-        if len(res) == 0:
-            return None
-        return samba_ou_io.message_to_state(res[0])
-
-    def create_ou(self, name, path, description):
-        """Create the OU. A concurrent create or a missing parent fail cleanly."""
-        ldb = samba_ldb.load_ldb()
-        dn = self._ou_dn(name, path)
-        try:
-            self.samdb.create_ou(dn, description=description)
-        except ldb.LdbError as err:
-            if err.args[0] == ldb.ERR_ENTRY_ALREADY_EXISTS:
-                raise logic.SambaOuError(f"OU '{dn}' already exists (created concurrently?)")
-            if err.args[0] == ldb.ERR_NO_SUCH_OBJECT:
-                raise logic.SambaOuError(
-                    f"parent path '{path}' does not exist; create it first"
-                )
-            raise
-
-    def set_description(self, dn, description):
-        """Replace the description, or remove it when ``description`` is None.
-
-        Removing a description that is already gone is an idempotent no-op; a
-        vanished object maps to a clear error.
-        """
-        ldb = samba_ldb.load_ldb()
-        message = ldb.Message()
-        message.dn = ldb.Dn(self.samdb, dn)
-        if description is None:
-            message["description"] = ldb.MessageElement([], ldb.FLAG_MOD_DELETE, "description")
-        else:
-            message["description"] = ldb.MessageElement(description, ldb.FLAG_MOD_REPLACE, "description")
-        try:
-            self.samdb.modify(message)
-        except ldb.LdbError as err:
-            if err.args[0] == ldb.ERR_NO_SUCH_OBJECT:
-                raise logic.SambaOuError(f"OU '{dn}' vanished before it could be modified")
-            if description is None and err.args[0] == ldb.ERR_NO_SUCH_ATTRIBUTE:
-                return
-            raise
-
-    def delete_ou(self, dn):
-        """Delete an empty OU by DN.
-
-        Returns ``False`` if it was already gone (idempotent no-op). A non-empty
-        OU fails cleanly (the DC rejects deleting a non-leaf), which also covers
-        the race where a child appears just before deletion; so do an OU the
-        directory protects (systemFlags) and one the bind user may not delete.
-        """
-        ldb = samba_ldb.load_ldb()
-        try:
-            self.samdb.delete(ldb.Dn(self.samdb, dn))
-            return True
-        except ldb.LdbError as err:
-            if err.args[0] == ldb.ERR_NO_SUCH_OBJECT:
-                return False
-            if err.args[0] == ldb.ERR_NOT_ALLOWED_ON_NON_LEAF:
-                raise logic.SambaOuError(f"OU '{dn}' is not empty; it contains child objects")
-            if err.args[0] == ldb.ERR_UNWILLING_TO_PERFORM:
-                raise logic.SambaOuError(
-                    f"OU '{dn}' is protected from deletion by the directory: {samba_ldb.error_text(err)}"
-                )
-            if err.args[0] == ldb.ERR_INSUFFICIENT_ACCESS_RIGHTS:
-                raise logic.SambaOuError(
-                    f"the bind user may not delete OU '{dn}' (protected from accidental deletion, "
-                    f"or missing rights): {samba_ldb.error_text(err)}"
-                )
-            raise
+from ansible_collections.jomrr.samba.plugins.module_utils.samba_ou_io import SambaOuIO
 
 
 def main():
     """Module entry point."""
-    argument_spec = {
-        "name": {"type": "str", "required": True},
-        "path": {"type": "str", "required": True},
-        "description": {"type": "str"},
-        "state": {"type": "str", "default": "present", "choices": ["present", "absent"]},
-    }
+    argument_spec = logic.argument_spec()
     argument_spec.update(connection_argument_spec())
     module = AnsibleModule(argument_spec=argument_spec, supports_check_mode=True)
 
