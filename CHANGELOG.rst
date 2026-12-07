@@ -1,8 +1,30 @@
 =============================
-jomrr.samba 2.4 Release Notes
+jomrr.samba 2.5 Release Notes
 =============================
 
 .. contents:: Topics
+
+v2.5.0
+======
+
+Minor Changes
+-------------
+
+- New module samba_dns_records to manage a list of DNS records in one call over one connection; each element takes the options of samba_dns_record.
+- New module samba_dns_zones to manage a list of DNS zones in one call over one connection; each element takes the options of samba_dns_zone.
+- New module samba_groups to manage a list of groups in one call over one connection; each element takes the options of samba_group, and memberships are set after all groups exist, so a group can name another group of the list as member.
+- New module samba_ous to manage a list of organizational units in one call over one connection; each element takes the options of samba_ou, and check mode predicts an OU inside one an earlier element creates.
+- New module samba_users to manage a list of users in one call over one connection; each element takes the options of samba_user, passwords stay out of every output and C(changed_users) names the changed users.
+- samba_user - C(update_password) is declared as not secret, so AnsibleModule no longer warns about its name.
+
+New Modules
+-----------
+
+- samba_dns_records - Manage a list of DNS records in a Samba AD DC over one connection
+- samba_dns_zones - Manage a list of DNS zones in a Samba AD DC over one connection
+- samba_groups - Manage a list of groups in a Samba AD DC over one connection
+- samba_ous - Manage a list of organizational units in a Samba AD DC over one connection
+- samba_users - Manage a list of users in a Samba AD DC over one connection
 
 v2.4.1
 ======

@@ -31,6 +31,11 @@ plugins:
       name: samba_dns_record_info
       namespace: ''
       version_added: 0.1.0
+    samba_dns_records:
+      description: Manage a list of DNS records in a Samba AD DC over one connection
+      name: samba_dns_records
+      namespace: ''
+      version_added: 2.5.0
     samba_dns_zone:
       description: Manage DNS zones in a Samba AD DC
       name: samba_dns_zone
@@ -41,6 +46,11 @@ plugins:
       name: samba_dns_zone_info
       namespace: ''
       version_added: 0.1.0
+    samba_dns_zones:
+      description: Manage a list of DNS zones in a Samba AD DC over one connection
+      name: samba_dns_zones
+      namespace: ''
+      version_added: 2.5.0
     samba_group:
       description: Manage groups in a Samba AD DC
       name: samba_group
@@ -51,6 +61,11 @@ plugins:
       name: samba_group_info
       namespace: ''
       version_added: 0.1.0
+    samba_groups:
+      description: Manage a list of groups in a Samba AD DC over one connection
+      name: samba_groups
+      namespace: ''
+      version_added: 2.5.0
     samba_join_dc:
       description: Join a host to an existing domain as an additional Samba AD DC
       name: samba_join_dc
@@ -81,6 +96,12 @@ plugins:
       name: samba_ou_info
       namespace: ''
       version_added: 0.1.0
+    samba_ous:
+      description: Manage a list of organizational units in a Samba AD DC over one
+        connection
+      name: samba_ous
+      namespace: ''
+      version_added: 2.5.0
     samba_password_policy:
       description: Manage the domain password policy of a Samba AD DC
       name: samba_password_policy
@@ -112,9 +133,14 @@ plugins:
       name: samba_user_info
       namespace: ''
       version_added: 0.1.0
+    samba_users:
+      description: Manage a list of users in a Samba AD DC over one connection
+      name: samba_users
+      namespace: ''
+      version_added: 2.5.0
   netconf: {}
   shell: {}
   strategy: {}
   test: {}
   vars: {}
-version: 2.4.1
+version: 2.5.0
